@@ -1,6 +1,6 @@
 """The press: turns SVG drawings into see-through pictures with the browser that is already on the computer (Chrome, Edge, Chromium or Brave).
 Many drawings share one big picture (an atlas), so a whole film needs only a few browser starts. Finished drawings are kept and never drawn twice."""
-import os, sys, json, glob, shutil, hashlib, subprocess, tempfile
+import os, sys, json, glob, shutil, struct, zlib, hashlib, subprocess, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from kit import pen
 PAGE = 4096
@@ -19,12 +19,23 @@ def browser():
     sys.exit('No Chrome, Edge or Chromium found. Install one of them, or set BROWSER=/path/to/it.')
 
 
+def cut(png, h):
+    """keeps only the first h rows of a png. Every row only needs the rows above it, so nothing has to be drawn again"""
+    d = open(png, 'rb').read(); i = 8; head = b''; data = b''
+    while i < len(d):
+        n = struct.unpack('>I', d[i:i + 4])[0]; kind, body = d[i + 4:i + 8], d[i + 8:i + 8 + n]; i += 12 + n
+        if kind == b'IHDR': head = body
+        elif kind == b'IDAT': data += body
+    w, H, bits, color = struct.unpack('>IIBB', head[:10]); row = 1 + (w * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color] * bits + 7) // 8
+    if H <= h or head[12] or color == 3: return
+    c = lambda k, b: struct.pack('>I', len(b)) + k + b + struct.pack('>I', zlib.crc32(k + b)); open(png, 'wb').write(d[:8] + c(b'IHDR', struct.pack('>II', w, h) + head[8:]) + c(b'IDAT', zlib.compress(zlib.decompress(data)[:row * h], 3)) + c(b'IEND', b''))
 def shoot(html, png, w, h):
+    """one picture of a page. Some browsers keep the lowest 87 rows empty for their own window bar, so the page is printed 200 rows higher and cut to size"""
     d = tempfile.mkdtemp(); f = os.path.join(d, 'page.html'); open(f, 'w', encoding='utf8').write(html); t = os.path.join(d, 'out.png'); ok = False
     for mode in ('--headless=new', '--headless'):
-        try: subprocess.run([browser(), mode, '--no-sandbox', *(('--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist') if sys.platform == 'darwin' else ('--disable-gpu',)), '--hide-scrollbars', '--no-first-run', '--default-background-color=00000000', f'--user-data-dir={d}/profile', f'--window-size={w},{h}', '--force-device-scale-factor=1', f'--screenshot={t}', 'file:///' + f.replace(os.sep, '/').lstrip('/')], capture_output=True, timeout=180)
+        try: subprocess.run([browser(), mode, '--no-sandbox', *(('--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist') if sys.platform == 'darwin' else ('--disable-gpu',)), '--hide-scrollbars', '--no-first-run', '--default-background-color=00000000', f'--user-data-dir={d}/profile', f'--window-size={w},{h + 200}', '--force-device-scale-factor=1', f'--screenshot={t}', 'file:///' + f.replace(os.sep, '/').lstrip('/')], capture_output=True, timeout=180)
         except subprocess.TimeoutExpired: pass
-        if os.path.exists(t): shutil.move(t, png); ok = True; break
+        if os.path.exists(t): cut(t, h); shutil.move(t, png); ok = True; break
     shutil.rmtree(d, ignore_errors=True)
     if not ok: sys.exit(f'The browser drew nothing for {png}. Try another one with BROWSER=/path/to/it.')
 
